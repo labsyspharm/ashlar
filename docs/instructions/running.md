@@ -33,11 +33,56 @@ Stitch and align one or more multi-series images
 ashlar FILE [FILE ...] [OPTIONS] 
 ```
 
+## Save an assembly and add more cycles
+
+Use an assembly record when you acquire a specimen over multiple sessions.
+The first input is always the reference (cycle 0). Keep that raw image available.
+
+```bash
+# Stitch the first two cycles and record the result.
+ashlar C0.ome.tif C1.ome.tif -c 0 -m 30 --save-assembly slide.json -o first.ome.tif
+
+# Later, register and render only the newly acquired cycles.
+ashlar C2.ome.tif C3.ome.tif --append-assembly slide.json -o added.ome.tif
+
+# Optional. Render all four cycles from raw tiles without registering them again.
+ashlar --replay-assembly slide.json -o combined.ome.tif
+```
+
+Append restores the reference tile positions and fitted model, rebuilds the
+reference thumbnail, and registers each new cycle directly against cycle 0.
+Earlier non-reference inputs and existing mosaics can be offline. The new
+OME-TIFF contains **only the added cycles** in the original coordinate system.
+For separate TIFFs, use `-o 'cycle_{cycle}_channel_{channel}.tif'` on both runs.
+Numbering continues at the next cycle. The canvas stays fixed, so new tissue
+outside the reference bounds is clipped.
+
+Replay reads every recorded input and correction profile and repeats blending,
+illumination correction and writing. It leaves the JSON unchanged. You can
+choose another output format or pyramid tile size. Use the same ASHLAR version
+and unchanged source data for reproducible results.
+
+* The versioned JSON contains absolute input and profile paths, reader options,
+  alignment and rendering settings, stage and aligned tile coordinates in
+  (y, x) pixels, the reference model, mosaic shape, and run history. It contains
+  no image pixels. Keep paths stable, including container mount points. Only load
+  trusted records. Geometry checks cannot detect changed pixel values.
+* Append uses the saved alignment channel, flips, correction settings and
+  output channel selection. Supply `--ffp` and `--dfp` for the **new inputs**
+  if used previously. Each accepts one shared profile or one per new cycle.
+  Tile dimensions, pixel size and data type must match the reference.
+* Use a new output path for each OME-TIFF. Assembly modes refuse to overwrite
+  existing images. Only one process should update a record at a time. The JSON
+  is replaced after all output succeeds. After a failed write, remove incomplete
+  images or select a fresh output path before retrying.
+* These options apply to a single specimen and cannot be combined with
+  `--plates`. A previously stitched image alone cannot recover the alignment.
+
 ### Required arguments
 
 | Name | Description |
 |---|---|
-| ```FILE``` | an image file to be processed (one file per cycle) |
+| ```FILE``` | an image file to be processed (one file per cycle). Omit for `--replay-assembly`. |
 
 ### Optional arguments
 
@@ -58,6 +103,9 @@ ashlar FILE [FILE ...] [OPTIONS]
 |```--tile-size PIXELS```|Set tile width and height to PIXELS (pyramid output only)|Default is 1024|
 |```--ffp FILE [FILE ...]```|Read flat field profile image from FILES|If specified must be one common file for all cycles or one file for each cycle|
 |```--dfp FILE [FILE ...]```|Read dark field profile image from FILES|If specified must be one common file for all cycles or one file for each cycle|
+|`--save-assembly JSON`|Create an assembly record after writing the mosaic||
+|`--append-assembly JSON`|Register only new cycles and update the record||
+|`--replay-assembly JSON`|Render all cycles using saved positions||
 |```--plates```|Enable mode for multi-well plates (for high-throughput screening assays)||
 |```--quiet; -q```|Suppress progress display||
 |```--version```|Print version||
