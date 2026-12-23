@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import warnings
 import sys
 import re
@@ -6,6 +7,7 @@ import pathlib
 import blessed
 from .. import __version__ as VERSION
 from .. import reg
+from ..stitched import StitchedLayerAligner, open_reference
 from ..assembly import Assembly, AssemblyError, SETTING_TYPES, absolute_input
 from ..reg import PlateReader, BioformatsReader
 from ..filepattern import FilePatternReader
@@ -127,8 +129,13 @@ def main(argv=sys.argv):
         help='Render all recorded cycles without registration (omit FILE)',
     )
     assembly_group.add_argument(
-        '--append-assembly', metavar='JSON',
-        help='Register and write only new FILEs, then update the assembly',
+        '--append-assembly', metavar='JSON_OR_TIFF',
+        help='Align only new FILEs to an existing stitched TIFF or the first'
+             ' output of an assembly record. Only JSON records are updated.',
+    )
+    parser.add_argument(
+        '--reference-channel', type=int, metavar='CHANNEL',
+        help='Channel in a standalone stitched reference TIFF (default: 0)',
     )
     # Distinguish omitted options from explicit overrides of recorded settings.
     options = argparse.Namespace(tile_size=None, **dict.fromkeys(SETTING_TYPES))
@@ -248,12 +255,24 @@ def main(argv=sys.argv):
             )
         else:
             mosaic_path_format = str(output_path / args.filename_format)
-            return process_single(
-                filepaths, mosaic_path_format, args.flip_x, args.flip_y,
-                ffp_paths, dfp_paths, args.barrel_correction, aligner_args,
-                mosaic_args, args.pyramid, args.quiet, assembly=assembly,
-                replay=bool(args.replay_assembly),
-            )
+            reference = nullcontext()
+            if args.append_assembly:
+                if assembly:
+                    path, channel = assembly.reference_output()
+                else:
+                    path = args.append_assembly
+                    channel = args.reference_channel or 0
+                if not args.quiet:
+                    print(f"Using stitched reference {path}, channel {channel}")
+                flips = (args.flip_mosaic_y, args.flip_mosaic_x)
+                reference = open_reference(path, channel, flips, assembly)
+            with reference as stitched:
+                return process_single(
+                    filepaths, mosaic_path_format, args.flip_x, args.flip_y,
+                    ffp_paths, dfp_paths, args.barrel_correction, aligner_args,
+                    mosaic_args, args.pyramid, args.quiet, assembly=assembly,
+                    replay=bool(args.replay_assembly), stitched=stitched,
+                )
     except (ProcessingError, AssemblyError, OSError) as e:
         print_error(str(e))
         return 1
@@ -265,7 +284,10 @@ def prepare_assembly(parser, args):
     path = args.append_assembly or args.replay_assembly
     if (path or args.save_assembly) and args.plates:
         raise AssemblyError("Assembly files do not support --plates")
-    record = Assembly.load(path) if path else None
+    standalone = args.append_assembly and path.lower().endswith(('.tif', '.tiff'))
+    if args.reference_channel is not None and not standalone:
+        raise AssemblyError("--reference-channel requires --append-assembly TIFF")
+    record = Assembly.load(path) if path and not standalone else None
     for key in SETTING_TYPES:
         value = getattr(args, key)
         if record:
@@ -289,7 +311,7 @@ def prepare_assembly(parser, args):
         args.filepaths = [c['input'] for c in record.cycles]
         args.ffp = [c['ffp'] for c in record.cycles]
         args.dfp = [c['dfp'] for c in record.cycles]
-    elif args.append_assembly:
+    elif args.append_assembly and record:
         for field in ('ffp', 'dfp'):
             if record.cycles[-1][field] and not getattr(args, field):
                 raise AssemblyError(f"Supply --{field} for the new cycles")
@@ -314,7 +336,7 @@ def check_outputs(record_path, output, mosaics, start, pyramid):
         output.format(cycle=i, channel=c)
         for i, mosaic in enumerate(mosaics, start) for c in mosaic.channels
     ]
-    used = {record_path.resolve()}
+    used = {record_path.resolve()} if record_path else set()
     for path in paths:
         target = pathlib.Path(path).resolve()
         if target.exists() or target in used:
@@ -325,7 +347,7 @@ def check_outputs(record_path, output, mosaics, start, pyramid):
 def process_single(
     filepaths, output_path_format, flip_x, flip_y, ffp_paths, dfp_paths,
     barrel_correction, aligner_args, mosaic_args, pyramid, quiet,
-    plate_well=None, assembly=None, replay=False
+    plate_well=None, assembly=None, replay=False, stitched=None
 ):
 
     mosaic_args = mosaic_args.copy()
@@ -340,12 +362,12 @@ def process_single(
         if not quiet:
             print(f"Cycle {index}:")
             print(f"    reading {path}")
-        if assembly:
+        if assembly or stitched:
             source = path.split('|')[1] if '|' in path else path
             if not pathlib.Path(source).exists():
                 raise AssemblyError(f"Missing input for cycle {index}: {source}")
         reader = build_reader(path, barrel_correction, plate_well=plate_well)
-        if assembly:
+        if assembly or stitched:
             count = reader.metadata.num_channels
             channels = [aligner_args['channel'], *mosaic_args.get('channels', [])]
             if any(c < 0 or c >= count for c in channels):
@@ -361,19 +383,18 @@ def process_single(
     layer_args = aligner_args.copy()
     for arg in ("alpha", "max_error"):
         layer_args.pop(arg, None)
-    start = len(assembly.cycles) if assembly and not replay else 0
-    if start:
-        # Only cycle 0 is needed for registering later cycles. Rebuild its
-        # thumbnail, even if the original run had just one cycle.
-        reader = open_cycle(0, assembly.cycles[0]['input'])
-        edge_aligner = reg.EdgeAligner(reader, **aligner_args)
-        assembly.restore(edge_aligner, 0)
-        edge_aligner.make_thumbnail()
-
+    start = len(assembly.cycles) if assembly and stitched else 0
+    edge_aligner = None
     for i, filepath in enumerate(filepaths):
         cycle = start + i
         reader = open_cycle(cycle, filepath)
-        if cycle == 0:
+        if stitched:
+            if i:
+                check_compatible(reader.metadata, mosaics[0].aligner.metadata)
+            if i == 0 or not assembly:
+                stitched.prepare(reader, assembly)
+            aligner = StitchedLayerAligner(reader, stitched, **layer_args)
+        elif cycle == 0:
             edge_aligner = reg.EdgeAligner(
                 reader, do_make_thumbnail=len(filepaths) > 1, **aligner_args
             )
@@ -391,18 +412,21 @@ def process_single(
             if assembly:
                 assembly.add(aligner, filepath, ffp, dfp)
         mosaics.append(reg.Mosaic(
-            aligner, edge_aligner.mosaic_shape, ffp_path=ffp, dfp_path=dfp,
+            aligner, (stitched or edge_aligner).mosaic_shape,
+            ffp_path=ffp, dfp_path=dfp,
             **mosaic_args
         ))
 
     # Disable reader caching to save memory during mosaicing and writing.
-    edge_aligner.reader = edge_aligner.reader.reader
+    if edge_aligner is not None:
+        edge_aligner.reader = edge_aligner.reader.reader
 
     if not quiet:
         print()
         print(f"Merging tiles and writing to {output_path_format}")
-    if assembly:
-        check_outputs(assembly.path, output_path_format, mosaics, start, pyramid)
+    if assembly or stitched:
+        record_path = assembly.path if assembly else None
+        check_outputs(record_path, output_path_format, mosaics, start, pyramid)
     if start:
         writer_args['start_cycle'] = start
     writer_class = reg.PyramidWriter if pyramid else reg.TiffListWriter

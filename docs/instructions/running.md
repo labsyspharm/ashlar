@@ -22,7 +22,7 @@ An ```.ome.tiff``` file of **unstitched**\* images
 
 {: .fs-3 }
 {: .fw-300 }
-> \*Ashlar requires unstitched individual "tile" images as input - it is not suitable for microscopes or slide scanners that only provide pre-stitched images. A list of microscopes that we know are compatible with ASHLAR will be coming soon. 
+> New cycles require unstitched tiles. An earlier stitched mosaic can serve as the alignment reference with `--append-assembly`.
 
 ## Output
 A pyramidal, tiled ```.ome.tif```
@@ -33,50 +33,80 @@ Stitch and align one or more multi-series images
 ashlar FILE [FILE ...] [OPTIONS] 
 ```
 
-## Save an assembly and add more cycles
+## Append cycles using a stitched image
 
-Use an assembly record when you acquire a specimen over multiple sessions.
-The first input is always the reference (cycle 0). Keep that raw image available.
+Keep the original stitched TIFF with its alignment channel (usually DAPI).
+**No earlier raw tiles or illumination profiles are required to append.**
+Only the new cycles need unstitched input tiles.
+
+### With a TIFF alone
+
+```bash
+# Channel 0 of first.ome.tif and channel 0 of each new acquisition are DAPI.
+ashlar C2.ome.tif C3.ome.tif --append-assembly first.ome.tif -o added.ome.tif
+```
+
+This also works with an existing mosaic made before assembly records were
+available. Use `--reference-channel` to select a different zero-based channel
+in the TIFF and `-c` to select the alignment channel in the new tiles. For
+example, use `--reference-channel 2 -c 0` when DAPI is the third channel in
+the mosaic and the first in the new acquisition. Supply the original flip
+options if applicable. Without a record, numbering for separate TIFF files
+starts at 0 within the new batch. No JSON is created or changed.
+
+### With an assembly record and its first output
 
 ```bash
 # Stitch the first two cycles and record the result.
 ashlar C0.ome.tif C1.ome.tif -c 0 -m 30 --save-assembly slide.json -o first.ome.tif
 
-# Later, register and render only the newly acquired cycles.
+# Keep slide.json and first.ome.tif online. The raw C0 and C1 files can be offline.
 ashlar C2.ome.tif C3.ome.tif --append-assembly slide.json -o added.ome.tif
 
-# Optional. Render all four cycles from raw tiles without registering them again.
+# Optional. Bring all raw files and profiles back to render a combined output.
 ashlar --replay-assembly slide.json -o combined.ome.tif
 ```
 
-Append restores the reference tile positions and fitted model, rebuilds the
-reference thumbnail, and registers each new cycle directly against cycle 0.
-Earlier non-reference inputs and existing mosaics can be offline. The new
-OME-TIFF contains **only the added cycles** in the original coordinate system.
-For separate TIFFs, use `-o 'cycle_{cycle}_channel_{channel}.tif'` on both runs.
-Numbering continues at the next cycle. The canvas stays fixed, so new tissue
-outside the reference bounds is clipped.
+The JSON identifies the first output and its alignment channel, including any
+channel reordering. It also supplies the original tile geometry, flips and
+processing settings. If you save separate images using
+`-o 'cycle_{cycle}_channel_{channel}.tif'`, only the cycle 0 alignment TIFF
+is needed and numbering continues from the next cycle. Keep that reference
+at its recorded path and include the alignment channel in the original
+`--output-channels` selection. If illumination correction was used, supply
+`--ffp` and/or `--dfp` for the **new** inputs. Each option accepts one shared
+profile or one per new cycle.
 
-Replay reads every recorded input and correction profile and repeats blending,
-illumination correction and writing. It leaves the JSON unchanged. You can
-choose another output format or pyramid tile size. Use the same ASHLAR version
-and unchanged source data for reproducible results.
+### What append does
 
-* The versioned JSON contains absolute input and profile paths, reader options,
-  alignment and rendering settings, stage and aligned tile coordinates in
-  (y, x) pixels, the reference model, mosaic shape, and run history. It contains
-  no image pixels. Keep paths stable, including container mount points. Only load
-  trusted records. Geometry checks cannot detect changed pixel values.
-* Append uses the saved alignment channel, flips, correction settings and
-  output channel selection. Supply `--ffp` and `--dfp` for the **new inputs**
-  if used previously. Each accepts one shared profile or one per new cycle.
-  Tile dimensions, pixel size and data type must match the reference.
+ASHLAR estimates a coarse translation from thumbnails, then matches each new
+tile to a full-resolution crop of the stitched reference. The approach is
+adapted from [Yu-An Chen's align_to_stitched.py](https://github.com/Yu-AnChen/ashlar/blob/1a36f981532cfdc712f0051fc41c9e9610e8829a/ashlar/rc/align_to_stitched.py).
+This implementation handles translations and local offsets. It does not
+rotate or resample acquisitions to a different pixel size. Use a matching
+field of view, orientation and pixel size, and check the alignment channel
+for overlap. In TIFF-only mode the new tile grid supplies the initial layout.
+If pixel size metadata is absent, equal sampling is assumed.
+
+* Use a grayscale YX or CYX TIFF. ASHLAR uses the first series at full
+  resolution. The new output contains **only the added cycles**, on the
+  reference pixel grid. Tissue outside that canvas is clipped. Always use
+  the same original reference to avoid accumulating registration errors.
+* Registration against blended and corrected pixels can give slightly
+  different positions from registering against the original tiles.
+* JSON mode additionally requires matching tile dimensions and data type.
+  The record stores absolute paths, settings, stage and aligned tile positions
+  in (y, x) pixels, the reference model, mosaic shape and run history. Only
+  open trusted records. Geometry checks cannot detect changed pixel values.
 * Use a new output path for each OME-TIFF. Assembly modes refuse to overwrite
-  existing images. Only one process should update a record at a time. The JSON
-  is replaced after all output succeeds. After a failed write, remove incomplete
-  images or select a fresh output path before retrying.
-* These options apply to a single specimen and cannot be combined with
-  `--plates`. A previously stitched image alone cannot recover the alignment.
+  existing images. Use one writer per record. The JSON is replaced only after
+  output succeeds. After a failed write, remove incomplete images or select
+  a fresh output path before retrying.
+* Replay reuses the saved tile positions but reads every original input and
+  profile for blending, illumination correction and writing. It leaves the
+  JSON unchanged. A standalone TIFF cannot restore the original tile history.
+* Assembly modes apply to a single specimen and cannot be combined with
+  `--plates`.
 
 ### Required arguments
 
@@ -104,7 +134,8 @@ and unchanged source data for reproducible results.
 |```--ffp FILE [FILE ...]```|Read flat field profile image from FILES|If specified must be one common file for all cycles or one file for each cycle|
 |```--dfp FILE [FILE ...]```|Read dark field profile image from FILES|If specified must be one common file for all cycles or one file for each cycle|
 |`--save-assembly JSON`|Create an assembly record after writing the mosaic||
-|`--append-assembly JSON`|Register only new cycles and update the record||
+|`--append-assembly JSON_OR_TIFF`|Align new cycles to a prior mosaic. Update the record when given JSON.||
+|`--reference-channel CHANNEL`|Reference channel for a standalone TIFF|0|
 |`--replay-assembly JSON`|Render all cycles using saved positions||
 |```--plates```|Enable mode for multi-well plates (for high-throughput screening assays)||
 |```--quiet; -q```|Suppress progress display||

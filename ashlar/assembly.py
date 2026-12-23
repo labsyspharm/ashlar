@@ -128,6 +128,20 @@ class Assembly:
         except (OSError, ValueError, TypeError, LookupError, OverflowError) as e:
             raise AssemblyError(f"Cannot load assembly {path}: {e}") from e
 
+    def reference_output(self):
+        """Locate the rendered cycle-0 alignment channel in the first run."""
+        run = self.runs[0]
+        path = run.get('output')
+        if not isinstance(path, str) or not path:
+            raise AssemblyError("Missing assembly output path")
+        channel = self.settings['align_channel']
+        channels = self.settings['output_channels']
+        if channels is not None and channel not in channels:
+            raise AssemblyError("Alignment channel was omitted from the first output")
+        if run['pyramid_tile_size'] is None:
+            return path.format(cycle=0, channel=channel), 0
+        return path, channels.index(channel) if channels else channel
+
     def add(self, aligner, filepath, ffp, dfp):
         if not self.cycles:
             self.shape = aligner.mosaic_shape
@@ -158,14 +172,18 @@ class Assembly:
             aligner.lr.n_features_in_ = 2
 
     def save(self, output, start, tile_size):
-        self.runs.append({
+        run = {
             'ashlar_version': __version__,
             'completed_utc': datetime.now(timezone.utc).isoformat(),
             'first_cycle': start,
             'cycle_count': len(self.cycles) - start,
             'output': str(Path(output).resolve()),
             'pyramid_tile_size': tile_size,
-        })
+        }
+        if start:
+            path, channel = self.reference_output()
+            run['stitched_reference'] = {'path': path, 'channel': channel}
+        self.runs.append(run)
         data = {
             'schema': 'ashlar-assembly-v1',
             'settings': self.settings,
