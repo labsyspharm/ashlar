@@ -1,6 +1,8 @@
-import os
-from urllib.request import urlopen
 import hashlib
+from http.client import HTTPException
+import os
+import tempfile
+from urllib.request import urlopen
 from setuptools import setup, find_packages
 from setuptools.command.develop import develop
 from setuptools.command.sdist import sdist
@@ -43,7 +45,13 @@ AUTHOR_EMAIL = 'jeremy_muhlich@hms.harvard.edu'
 LICENSE = 'MIT License'
 HOMEPAGE = 'https://github.com/sorgerlab/ashlar'
 
-BIOFORMATS_JAR_URL = 'https://downloads.openmicroscopy.org/bio-formats/8.5.0/artifacts/bioformats_package.jar'
+BIOFORMATS_VERSION = '8.5.0'
+BIOFORMATS_JAR_URLS = (
+    f'https://downloads.openmicroscopy.org/bio-formats/{BIOFORMATS_VERSION}'
+    '/artifacts/bioformats_package.jar',
+    f'https://github.com/ome/bioformats/releases/download/v{BIOFORMATS_VERSION}'
+    '/bioformats_package.jar',
+)
 BIOFORMATS_JAR_SHA256 = 'c6e60665d53a334b66e4d635340151f403dfe57a64704c573dd4c03b873befb9'
 
 def download_bioformats():
@@ -51,8 +59,7 @@ def download_bioformats():
     dist_root = os.path.abspath(os.path.dirname(__file__))
     jar_dir = os.path.join(dist_root, 'ashlar', 'jars')
     lt_jar_path = os.path.join(jar_dir, 'bioformats_package.jar')
-    if not os.access(jar_dir, os.F_OK):
-        os.mkdir(jar_dir)
+    os.makedirs(jar_dir, exist_ok=True)
     try:
         with open(lt_jar_path, 'rb') as f:
             existing_sha256 = hashlib.sha256(f.read()).hexdigest()
@@ -61,14 +68,31 @@ def download_bioformats():
                 return
     except IOError:
         pass
-    print("    Downloading BioFormats from %s ..." % BIOFORMATS_JAR_URL)
-    # FIXME add progress bar
-    content = urlopen(BIOFORMATS_JAR_URL).read()
-    content_sha256 = hashlib.sha256(content).hexdigest()
-    with open(lt_jar_path, 'wb') as f:
-        f.write(content)
-    if content_sha256 != BIOFORMATS_JAR_SHA256:
-        raise RuntimeError("bioformats_package.jar hash mismatch")
+    failures = []
+    for url in BIOFORMATS_JAR_URLS:
+        print(f"    Downloading BioFormats from {url} ...")
+        try:
+            with urlopen(url, timeout=30) as response:
+                content = response.read()
+        except (OSError, HTTPException) as exc:
+            failures.append(f"{url}: {exc}")
+            continue
+        if hashlib.sha256(content).hexdigest() != BIOFORMATS_JAR_SHA256:
+            failures.append(f"{url}: SHA-256 mismatch")
+            continue
+
+        # Never expose a partial or unverified JAR to another build.
+        with tempfile.TemporaryDirectory(dir=jar_dir) as tmp:
+            staged = os.path.join(tmp, 'bioformats_package.jar')
+            with open(staged, 'wb') as f:
+                f.write(content)
+            os.replace(staged, lt_jar_path)
+        return
+
+    raise RuntimeError(
+        "Could not download a verified bioformats_package.jar:\n"
+        + "\n".join(failures)
+    )
 
 # Define some distutils command subclasses for a few key commands to trigger
 # downloading the BioFormats JAR before they run.

@@ -1174,7 +1174,8 @@ class Mosaic(object):
 class PyramidWriter:
 
     def __init__(
-        self, mosaics, path, scale=2, tile_size=1024, peak_size=1024, verbose=False
+        self, mosaics, path, scale=2, tile_size=1024, peak_size=1024,
+        verbose=False, start_cycle=0
     ):
         if any(m.shape != mosaics[0].shape for m in mosaics[1:]):
             raise ValueError("mosaics must all have the same shape")
@@ -1182,6 +1183,7 @@ class PyramidWriter:
             raise ValueError("tile_size must be a multiple of 16")
         self.mosaics = mosaics
         self.path = path
+        self.start_cycle = start_cycle
         self.scale = scale
         self.tile_size = tile_size
         self.peak_size = peak_size
@@ -1234,7 +1236,7 @@ class PyramidWriter:
     def base_tiles(self):
         h, w = self.base_shape
         th, tw = self.tile_shapes[0]
-        for mi, mosaic in enumerate(self.mosaics):
+        for mi, mosaic in enumerate(self.mosaics, self.start_cycle):
             if self.verbose:
                 print(f"Cycle {mi}:")
             for ci, channel in enumerate(mosaic.channels):
@@ -1325,10 +1327,11 @@ class PyramidWriter:
 
 class TiffListWriter:
 
-    def __init__(self, mosaics, path_format, verbose=False):
+    def __init__(self, mosaics, path_format, verbose=False, start_cycle=0):
         if any(m.shape != mosaics[0].shape for m in mosaics[1:]):
             raise ValueError("mosaics must all have the same shape")
         self.mosaics = mosaics
+        self.start_cycle = start_cycle
         self.path_format = path_format
         self.verbose = verbose
 
@@ -1337,7 +1340,7 @@ class TiffListWriter:
         resolution_cm = 10000 / pixel_size
         software = f"Ashlar v{_version}"
         used_paths = set()
-        for mi, mosaic in enumerate(self.mosaics):
+        for mi, mosaic in enumerate(self.mosaics, self.start_cycle):
             if self.verbose:
                 print(f"Cycle {mi}:")
             for ci, channel in enumerate(mosaic.channels):
@@ -1361,7 +1364,8 @@ class TiffListWriter:
                     tiff.write(
                         data=img,
                         software=software.encode("utf-8"),
-                        resolution=(resolution_cm, resolution_cm, "centimeter"),
+                        resolution=(resolution_cm, resolution_cm),
+                        resolutionunit="centimeter",
                         # FIXME Propagate this from input files (especially RGB).
                         photometric="minisblack",
                     )
