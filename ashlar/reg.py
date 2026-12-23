@@ -5,7 +5,6 @@ import xml.etree.ElementTree
 import pathlib
 import jnius_config
 import numpy as np
-import scipy.spatial.distance
 import scipy.fft
 import skimage.util
 import skimage.util.dtype
@@ -20,6 +19,7 @@ import matplotlib.cm as mcm
 import matplotlib.patches as mpatches
 import matplotlib.patheffects as mpatheffects
 import zarr
+from . import _spatial
 from . import utils
 from . import thumbnail
 from . import transform
@@ -481,11 +481,8 @@ def neighbors_graph(aligner):
     # FIXME: This should properly test for overlap, possibly via
     # intersection of bounding rectangles.
     if not hasattr(aligner, '_neighbors_graph'):
-        pdist = scipy.spatial.distance.pdist(aligner.metadata.positions,
-                                             metric='cityblock')
-        sp = scipy.spatial.distance.squareform(pdist)
         max_distance = aligner.metadata.size.max() + 1
-        edges = zip(*np.nonzero((sp > 0) & (sp < max_distance)))
+        edges = _spatial.neighbor_edges(aligner.metadata.positions, max_distance)
         graph = nx.from_edgelist(edges)
         graph.add_nodes_from(range(aligner.metadata.num_images))
         aligner._neighbors_graph = graph
@@ -877,9 +874,9 @@ class LayerAligner(object):
         )
         self.corrected_nominal_positions = self.metadata.positions + self.cycle_offset
         reference_positions = self.reference_aligner.metadata.positions
-        dist = scipy.spatial.distance.cdist(reference_positions,
-                                            self.corrected_nominal_positions)
-        self.reference_idx = np.argmin(dist, 0)
+        self.reference_idx = _spatial.nearest_indices(
+            reference_positions, self.corrected_nominal_positions
+        )
         self.reference_positions = reference_positions[self.reference_idx]
         self.reference_aligner_positions = self.reference_aligner.positions[self.reference_idx]
 
